@@ -77,7 +77,7 @@ public static class ChatBoxModel
         if (o.EnableGpu)
         {
             var g = s.Gpu.Selected;
-            Str(ChatBoxVariable.GPUName, g?.Identity.Name);
+            Str(ChatBoxVariable.GPUName, RememberedGpu.ShortName(g?.Identity.Name)); // Same short names as the per-GPU variables.
             Int(ChatBoxVariable.GPUUsage, g?.UtilizationPercent?.Value);
             Int(ChatBoxVariable.GPUPower, g?.PowerWatts?.Value);
             Int(ChatBoxVariable.GPUTemp, Temp(g?.TemperatureC?.Value));

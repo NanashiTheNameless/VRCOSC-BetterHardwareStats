@@ -255,6 +255,15 @@ public class ChatBoxTests
     }
 
     [Fact]
+    public void GpuNameUsesTheShortName()
+    {
+        var id = G.Id("k1", GpuKind.Discrete, 20 * G.GiB, GpuVendor.Amd, name: "AMD Radeon RX 7900 XT");
+        var snapshot = HardwareSnapshot.Empty with { Gpu = new GpuSnapshotSet(1, DateTime.UnixEpoch, [G.Snap(id, 50)], "k1", ["k1", null, null, null], []) };
+        var values = ChatBoxModel.Build(snapshot, new(), new OutputSettings()).ToDictionary(v => v.Lookup, v => v.Value);
+        Assert.Equal("RX 7900 XT", values[ChatBoxVariable.GPUName]);
+    }
+
+    [Fact]
     public void MissingValuesRenderAsDashesNotZero()
     {
         var values = ChatBoxModel.Build(HardwareSnapshot.Empty, new(), new OutputSettings());
