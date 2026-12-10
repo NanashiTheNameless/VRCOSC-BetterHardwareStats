@@ -379,6 +379,60 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
         IEnumerable<VRCOSC.App.ChatBox.Clips.Variables.ClipVariableReference> Refs(ChatBoxVariable[] vars) => vars.Where(_variableRefs.ContainsKey).Select(v => _variableRefs[v]);
         CreateState(ChatBoxState.Default, "Default", ChatBoxModel.DefaultStateFormat, Refs(ChatBoxModel.DefaultStateVariables));
         foreach (var (e, name, format, vars) in ChatBoxModel.Events) CreateEvent(e, name, format, Refs(vars));
+        RegisterLegacyChatBoxItems();
+    }
+
+    // ChatBox items removed in 0.1.0. VRCOSC refuses to load the whole ChatBox when a saved clip uses a
+    // lookup no module registers, so they are registered at load (letting old configs validate) and then
+    // deleted once the ChatBox has loaded, which strips them from clips. Repeating this every launch is
+    // harmless, and covers a launch where saving the cleaned ChatBox did not happen.
+    private const string LegacyExtendedState = "extended";
+    private static readonly (string Lookup, ChatBoxValueType Type)[] LegacyVariables =
+        Enumerable.Range(0, 4).SelectMany(n => new[]
+        {
+            ($"gpu{n}name", ChatBoxValueType.String), ($"gpu{n}usage", ChatBoxValueType.Int),
+            ($"gpu{n}vramused", ChatBoxValueType.Float), ($"gpu{n}temp", ChatBoxValueType.Int),
+        }).ToArray();
+
+    private void RegisterLegacyChatBoxItems()
+    {
+        CreateState(LegacyExtendedState, "Extended (removed)");
+        foreach (var (lookup, type) in LegacyVariables)
+        {
+            var name = $"Removed GPU slot variable ({lookup})";
+            _ = type switch
+            {
+                ChatBoxValueType.Int => CreateVariable<int>(lookup, name),
+                ChatBoxValueType.Float => CreateVariable<float>(lookup, name),
+                _ => CreateVariable<string>(lookup, name),
+            };
+        }
+        // VRCOSC loads the ChatBox synchronously right after all modules load, so this runs after it.
+        System.Windows.Application.Current?.Dispatcher.InvokeAsync(RemoveLegacyChatBoxItems, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private void RemoveLegacyChatBoxItems()
+    {
+        try
+        {
+            DeleteState(LegacyExtendedState);
+            foreach (var (lookup, _) in LegacyVariables) DeleteVariable(lookup);
+            SaveChatBox("removing 0.0.x ChatBox items");
+        }
+        catch (Exception e) { Log($"Removing old ChatBox items failed: {e.Message}"); }
+    }
+
+    // ChatBoxManager.GetInstance is internal to the SDK; VRCOSC still saves on a normal exit if this lookup fails.
+    private void SaveChatBox(string reason)
+    {
+        try
+        {
+            var manager = typeof(VRCOSC.App.ChatBox.ChatBoxManager).GetMethod("GetInstance",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.Invoke(null, null);
+            if (manager is VRCOSC.App.ChatBox.ChatBoxManager chatBox) chatBox.Serialise();
+            else Log($"Could not save the ChatBox after {reason}; it is saved when VRCOSC closes.");
+        }
+        catch (Exception e) { Log($"Saving the ChatBox after {reason} failed: {e.Message}"); }
     }
 
     private void CreateChatBoxVariable(ChatBoxVariableInfo v, string displayName)
@@ -478,15 +532,7 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
         // otherwise a crash leaves clips that reference missing variables and the ChatBox fails to load.
         if (removed.Count > 0)
         {
-            // GetInstance is internal to the SDK; VRCOSC still saves on a normal exit if this lookup ever fails.
-            try
-            {
-                var manager = typeof(VRCOSC.App.ChatBox.ChatBoxManager).GetMethod("GetInstance",
-                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.Invoke(null, null);
-                if (manager is VRCOSC.App.ChatBox.ChatBoxManager chatBox) chatBox.Serialise();
-                else Log("Could not save the ChatBox after deleting a GPU; it is saved when VRCOSC closes.");
-            }
-            catch (Exception e) { Log($"Saving the ChatBox after deleting a GPU failed: {e.Message}"); }
+            SaveChatBox("deleting a GPU");
         }
 
         var changed = !ReferenceEquals(updated, _rememberedGpus);
