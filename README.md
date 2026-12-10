@@ -1,4 +1,4 @@
-# Nanashi's Better Hardware Stats Module
+# Nanashi's Hardware Stats Module
 
 An ~~improved~~ Opinionated replacement for VRCOSC's built-in Hardware Stats module, with added support for multiple GPUs, disk and network monitoring, and more sensor options.
 
@@ -14,7 +14,7 @@ If you find my projects useful, please consider supporting their maintenance. Su
 
 ## Install
 
-In VRCOSC, open Packages, click Refresh, search for Nanashi's Better Hardware Stats Module and click the green plus. Disable the official Hardware Stats module, enable this module and start VRCOSC.
+In VRCOSC, open Packages, click Refresh, search for Nanashi's Hardware Stats and click the green plus. Disable the official Hardware Stats module, enable this module and start VRCOSC.
 
 For manual installation, close VRCOSC and extract a [release ZIP](https://github.com/NanashiTheNameless/VRCOSC-BetterHardwareStats/releases) into `%APPDATA%\VRCOSC\packages\local`. Keep the `lhm/` and `licenses/` folders. Use either the package installation or a local copy.
 
