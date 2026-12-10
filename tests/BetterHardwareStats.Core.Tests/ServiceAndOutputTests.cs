@@ -435,3 +435,135 @@ public class PollingWorkerTests
         Assert.Equal(["x", "y", "x"], sink);
     }
 }
+
+public class RememberedGpuTests
+{
+    private static Func<string> Ids(params string[] ids) { var q = new Queue<string>(ids); return q.Dequeue; }
+    private static RememberedGpuState State(params RememberedGpu[] gpus) =>
+        new(gpus, gpus.Where(g => g.StableKey is not null).Select(g => g.StableKey!).ToHashSet(StringComparer.Ordinal));
+    private static readonly PresentGpu[] Two = [new("k1", "RTX 4090"), new("k2", "Radeon 780M")];
+
+    [Fact]
+    public void GpusAreRememberedOnlyWhenTwoOrMoreArePresent()
+    {
+        Assert.Empty(RememberedGpus.Observe(RememberedGpuState.Empty, [new("k1", "RTX 4090")], Ids("a")).Gpus);
+        var two = RememberedGpus.Observe(RememberedGpuState.Empty, Two, Ids("a", "b"));
+        Assert.Equal(["a", "b"], two.Gpus.Select(g => g.Id));
+        Assert.Same(two, RememberedGpus.Observe(two, Two));
+        // Absent GPUs stay remembered, so saved clips keep loading.
+        Assert.Same(two, RememberedGpus.Observe(two, [new("k1", "RTX 4090")]));
+    }
+
+    [Fact]
+    public void DeletedOrUnmappedGpusAreNotAddedBack()
+    {
+        var state = RememberedGpus.Observe(RememberedGpuState.Empty, Two, Ids("a", "b"));
+        var deleted = RememberedGpus.Remove(state, "a");
+        Assert.Same(deleted, RememberedGpus.Observe(deleted, Two));
+        var unmapped = RememberedGpus.Remap(state, "b", null, null);
+        Assert.Same(unmapped, RememberedGpus.Observe(unmapped, Two));
+        var three = RememberedGpus.Observe(deleted, [.. Two, new("k3", "Arc")], Ids("c"));
+        Assert.Equal(["b", "c"], three.Gpus.Select(g => g.Id));
+    }
+
+    [Fact]
+    public void ObserveRefreshesDetectedNamesButKeepsCustomNames()
+    {
+        var updated = RememberedGpus.Observe(State(new RememberedGpu("a", "k1", "Old", "Main GPU")), [new("k1", "New")]);
+        Assert.Equal("New", updated.Gpus[0].DetectedName);
+        Assert.Equal("Main GPU", updated.Gpus[0].BaseName);
+    }
+
+    [Fact]
+    public void RemapMovesAnAdapterToOneEntryOnly()
+    {
+        var state = State(new("a", "k1", "A", null), new("b", "k2", "B", null));
+        var remapped = RememberedGpus.Remap(state, "b", "k1", "A");
+        Assert.Null(remapped.Gpus[0].StableKey);
+        Assert.Equal("k1", remapped.Gpus[1].StableKey);
+        Assert.Null(RememberedGpus.Remap(remapped, "b", null, null).Gpus[1].StableKey);
+        Assert.Contains("k9", RememberedGpus.Remap(state, "a", "k9", "New").SeenKeys);
+    }
+
+    [Fact]
+    public void AddRemoveAndRename()
+    {
+        var state = State(new RememberedGpu("a", "k1", "A", null));
+        state = RememberedGpus.Add(state, "k1", "A", Ids("b"));
+        Assert.Equal([null, "k1"], state.Gpus.Select(g => g.StableKey));
+        state = RememberedGpus.Rename(state, "b", " My NVIDIA GeForce (TM) ");
+        Assert.Equal(" My NVIDIA GeForce (TM) ", state.Gpus[1].BaseName); // Custom names are kept exactly.
+        state = RememberedGpus.Rename(state, "b", " ");
+        Assert.Equal("A", state.Gpus[1].BaseName);
+        Assert.Equal(["b"], RememberedGpus.Remove(state, "a").Gpus.Select(g => g.Id));
+    }
+
+    [Fact]
+    public void LabelsDisambiguateIdenticalNames()
+    {
+        IReadOnlyList<RememberedGpu> gpus = [new("a", "k1", "RTX 4090", null), new("b", "k2", "Arc", null), new("c", "k3", "rtx 4090", null)];
+        var labels = RememberedGpus.Labels(gpus);
+        Assert.Equal("RTX 4090 #1", labels["a"]);
+        Assert.Equal("Arc", labels["b"]);
+        Assert.Equal("rtx 4090 #2", labels["c"]);
+        Assert.Equal("Arc Usage (%)", RememberedGpus.DisplayName(labels["b"], RememberedGpus.Metrics.Single(m => m.Suffix == "Usage")));
+    }
+
+    [Theory]
+    [InlineData("NVIDIA GeForce RTX 4090", "RTX 4090")]
+    [InlineData("NVIDIA GeForce GTX 1080 Ti", "GTX 1080 Ti")]
+    [InlineData("AMD Radeon RX 7900 XTX", "RX 7900 XTX")]
+    [InlineData("AMD Radeon(TM) Graphics", "Radeon Graphics")]
+    [InlineData("AMD Radeon(TM) 780M", "780M")]
+    [InlineData("AMD Radeon Pro W7800", "Pro W7800")]
+    [InlineData("Radeon", "Radeon")]
+    [InlineData("Intel(R) Arc(TM) A770 Graphics", "Arc A770 Graphics")]
+    [InlineData("Intel(R) UHD Graphics 770", "UHD Graphics 770")]
+    [InlineData("Intel(R) Iris(R) Xe Graphics", "Iris Xe Graphics")]
+    [InlineData("Intel(R) Graphics", "Intel Graphics")]
+    [InlineData("NVIDIA RTX A4000", "RTX A4000")]
+    [InlineData("NVIDIA TITAN RTX", "TITAN RTX")]
+    [InlineData("NVIDIA", "NVIDIA")]
+    [InlineData("GeForce RTX 3060", "RTX 3060")]
+    [InlineData("AMD", "AMD")]
+    public void DetectedNamesAreShortened(string detected, string expected)
+    {
+        Assert.Equal(expected, RememberedGpu.ShortName(detected));
+        Assert.Equal(expected, new RememberedGpu("a", null, detected, null).BaseName);
+    }
+
+    [Fact]
+    public void LabelsNeverExposeIds()
+    {
+        IReadOnlyList<RememberedGpu> gpus = [new("3f2b9c4e-0000-0000-0000-000000000001", null, null, null), new("3f2b9c4e-0000-0000-0000-000000000002", null, " ", null)];
+        var labels = RememberedGpus.Labels(gpus);
+        Assert.Equal(["Unnamed GPU #1", "Unnamed GPU #2"], gpus.Select(g => labels[g.Id]));
+        Assert.All(labels.Values, l => Assert.DoesNotContain("3f2b", l));
+    }
+
+    [Fact]
+    public void JsonRoundTripsAndSkipsBadEntries()
+    {
+        var state = new RememberedGpuState([new("a", "k1", "A", "Custom"), new("b", null, null, null)], new HashSet<string> { "k1", "k0" });
+        var parsed = RememberedGpus.Parse(RememberedGpus.Serialize(state));
+        Assert.Equal(state.Gpus, parsed.Gpus);
+        Assert.True(parsed.SeenKeys.SetEquals(["k0", "k1"]));
+        var bad = RememberedGpus.Parse("""{"version":1,"gpus":[{"id":"x","stableKey":"k"},{"id":"x"},{"id":""},{"id":"y","stableKey":"k"}]}""");
+        Assert.Equal(["x", "y"], bad.Gpus.Select(g => g.Id));
+        Assert.Null(bad.Gpus[1].StableKey);
+        Assert.Contains("k", bad.SeenKeys);
+        Assert.Empty(RememberedGpus.Parse("").Gpus);
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => RememberedGpus.Parse("{not json"));
+    }
+
+    [Fact]
+    public void UnmappedOrAbsentGpusShowMissingValues()
+    {
+        IReadOnlyList<RememberedGpu> gpus = [new("a", null, "A", null)];
+        var values = RememberedGpus.Build(gpus, HardwareSnapshot.Empty, new(), RememberedGpus.Labels(gpus)).ToDictionary(v => v.Lookup, v => v.Value);
+        Assert.Equal(RememberedGpus.Metrics.Count, values.Count);
+        Assert.Equal("A", values["GPU_a_Name"]);
+        Assert.Equal("--", ChatBoxModel.Render(values["GPU_a_Usage"]));
+        Assert.Equal("--", ChatBoxModel.Render(values["GPU_a_VRAMUsed"]));
+    }
+}

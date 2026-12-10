@@ -20,7 +20,7 @@ using VRCOSC.App.SDK.VRChat;
 using ParameterType = BetterHardwareStats.Core.Output.ParameterType;
 
 namespace BetterHardwareStats.Module;
-[ModuleTitle("Nanashi's Better Hardware Stats Module")]
+[ModuleTitle("Nanashi's Hardware Stats")]
 [ModuleDescription(
     "An opinionated replacement for VRCOSC's built-in Hardware Stats module, with added support for multiple GPUs, disk and network monitoring, and more sensor options.",
     "Disable the built-in Hardware Stats module before enabling this one.")]
@@ -53,7 +53,13 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
     private static readonly Setting[] DiskSlotSettings = [Setting.DiskSlot0, Setting.DiskSlot1, Setting.DiskSlot2, Setting.DiskSlot3];
     private List<SourceOption> _cpuChoices = [new("CPU package 0", "0")];
     private List<SourceOption> _networkChoices = [new("Auto (default route)", "AutoDefaultRoute"), new("Auto (busiest adapter)", "AutoBusiest"), new("Aggregate (physical adapters)", "Aggregate")];
-    private readonly Dictionary<ChatBoxVariable, ChatBoxValueType> _variableTypes = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ChatBoxVariable, VRCOSC.App.ChatBox.Clips.Variables.ClipVariableReference> _variableRefs = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, VRCOSC.App.ChatBox.Clips.Variables.ClipVariableReference> _gpuVariableRefs = new(StringComparer.Ordinal);
+    private volatile RememberedGpuState _rememberedGpus = RememberedGpuState.Empty;
+    private volatile IReadOnlyDictionary<string, string> _gpuLabels = new Dictionary<string, string>();
+    private volatile IReadOnlyList<PresentGpu> _presentGpus = [];
+    private bool _rememberedGpusFileBroken;
+    private int _rememberedGpusUpdatePending;
     [ModulePersistent("gpu_slots")]
     public string SlotState { get; set; } = "";
     internal HardwareSnapshot Latest => _service?.Latest ?? HardwareSnapshot.Empty;
@@ -76,7 +82,7 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
 
     internal bool IsGroupVisible(string title) => title switch
     {
-        "GPU" or "GPU data sources" => GetSettingValue<bool>(Setting.EnableGpu),
+        "GPU" or "GPU data sources" or "ChatBox GPUs" => GetSettingValue<bool>(Setting.EnableGpu),
         "CPU" => GetSettingValue<bool>(Setting.EnableCpu),
         "Disk" => GetSettingValue<bool>(Setting.EnableDisk),
         "Network" => GetSettingValue<bool>(Setting.EnableNetwork),
@@ -145,7 +151,12 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
         _networkChoices = [new("Auto (default route)", "AutoDefaultRoute"), new("Auto (busiest adapter)", "AutoBusiest"), new("Aggregate (physical adapters)", "Aggregate")];
         if (gpu) try { _detected = SourceDetection.Detect(); }
         catch (Exception e) { Log($"Source detection failed: {e.Message}"); }
-        if (gpu) try { _gpuChoices = GpuChoices.Build(GpuCatalogBuilder.Build(DxgiEnumerator.Enumerate(), new CatalogOptions(IncludeVirtualAdapters: includeVirtual)).Adapters); }
+        if (gpu) try
+        {
+            var adapters = GpuCatalogBuilder.Build(DxgiEnumerator.Enumerate(), new CatalogOptions(IncludeVirtualAdapters: includeVirtual)).Adapters;
+            _gpuChoices = GpuChoices.Build(adapters);
+            _presentGpus = SlotAssigner.SortOrder(adapters).Select(a => new PresentGpu(a.StableKey, a.Name)).ToList();
+        }
         catch (Exception e) { Log($"GPU detection for the settings list failed: {e.Message}"); }
 
         if (cpu) try
@@ -214,6 +225,7 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
             var hwInfo = GetSettingValue<CpuSensorMode>(Setting.CpuSensorMode) == CpuSensorMode.HwInfo;
             await Task.Run(() => DetectChoices(includeVirtual, includeRemovable, gpu, cpu, disk, network, hwInfo));
             _refreshable[Setting.GpuSelection].ReplaceChoices(_gpuChoices.Select(c => new SourceOption(c.Title, c.Value)));
+            if (gpu) ApplyRememberedGpus(RememberedGpus.Observe(_rememberedGpus, _presentGpus), force: true);
             _refreshable[Setting.SelectedCPU].ReplaceChoices(_cpuChoices);
             _refreshable[Setting.HwInfoCpuTemperature].ReplaceChoices(HwInfoChoices(1));
             _refreshable[Setting.HwInfoCpuPower].ReplaceChoices(HwInfoChoices(5));
@@ -255,6 +267,11 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
         CreateToggle(Setting.AnonymousUsageTelemetry, "Send anonymous usage telemetry",
             "Enabled by default. It sends once when the module starts, then every two hours while running. Each request contains only this project name and the SHA-256 hash of a random ID saved in %LOCALAPPDATA%\\VRCOSC\\betterhardwarestats\\.telemetry-id. No hardware details, setting values, username, or app version are sent. The service and network provider can see your IP address when you connect. Turning this off stops sending and deletes the local ID. See the README Telemetry section.", true);
 
+        CreateCustomSetting(Setting.RememberedGpus, new StringModuleSetting("Remembered GPUs",
+            "Each GPU here has its own ChatBox variables, named after it. GPUs are added automatically when two or more are present. " +
+            "Map changes which detected GPU an entry reads, so clips can follow a GPU after a hardware or driver change. " +
+            "Clear a name to use the detected one. Delete removes its variables from every clip.",
+            typeof(RememberedGpusView), ""));
         CreateChoiceDropdown(Setting.GpuSelection, "Selected GPU",
             "Choose a GPU. Auto follows VRChat. Missing choices temporarily use Auto.",
             _gpuChoices.Select(c => new SourceOption(c.Title, c.Value)).ToList(), new SourceOption(_gpuChoices[0].Title, _gpuChoices[0].Value), nameof(SourceOption.Title), nameof(SourceOption.Value));
@@ -322,6 +339,7 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
         CreateGroup("CPU", "", Setting.SelectedCPU, Setting.CpuSensorMode, Setting.HwInfoCpuTemperature, Setting.HwInfoCpuPower, Setting.MaxCpuTempC, Setting.MaxCpuPowerW, Setting.MaxCpuClockMhz);
         CreateGroup("Disk", "", Setting.DiskSlot0, Setting.DiskSlot1, Setting.DiskSlot2, Setting.DiskSlot3, Setting.IncludeRemovableDrives, Setting.MaxDiskMBps);
         CreateGroup("Network", "", Setting.NetworkSelection, Setting.MaxNetworkMbps);
+        CreateGroup("ChatBox GPUs", "", Setting.RememberedGpus);
         CreateGroup("Output", "", Setting.SendMode, Setting.ChangeEpsilon, Setting.RefreshSeconds, Setting.OnMissingMetric, Setting.TemperatureUnit, Setting.MemoryUnit, Setting.OverheatThresholdC);
         CreateGroup("Diagnostics", "", Setting.VerboseLogging, Setting.WriteDiagnosticsOnStart);
         CreateGroup("Telemetry", "", Setting.AnonymousUsageTelemetry);
@@ -350,23 +368,162 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
         GetSetting(Setting.AnonymousUsageTelemetry).OnSettingChange += RestartTelemetry;
         UpdateSettingsVisibility();
         ScheduleChoiceRefresh();
-        var refs = new Dictionary<ChatBoxVariable, VRCOSC.App.ChatBox.Clips.Variables.ClipVariableReference>();
+        _variableRefs.Clear();
         foreach (var v in ChatBoxModel.Variables)
+            CreateChatBoxVariable(v, v.DisplayName);
+        _gpuVariableRefs.Clear();
+        _rememberedGpus = LoadRememberedGpus();
+        _presentGpus = DetectPresentGpus();
+        ApplyRememberedGpus(RememberedGpus.Observe(_rememberedGpus, _presentGpus), force: true);
+
+        IEnumerable<VRCOSC.App.ChatBox.Clips.Variables.ClipVariableReference> Refs(ChatBoxVariable[] vars) => vars.Where(_variableRefs.ContainsKey).Select(v => _variableRefs[v]);
+        CreateState(ChatBoxState.Default, "Default", ChatBoxModel.DefaultStateFormat, Refs(ChatBoxModel.DefaultStateVariables));
+        foreach (var (e, name, format, vars) in ChatBoxModel.Events) CreateEvent(e, name, format, Refs(vars));
+    }
+
+    private void CreateChatBoxVariable(ChatBoxVariableInfo v, string displayName)
+    {
+        var r = v.Type switch
         {
-            _variableTypes[v.Lookup] = v.Type;
-            var r = v.Type switch
+            ChatBoxValueType.Int => CreateVariable<int>(v.Lookup, displayName, typeof(MissingAwareIntClipVariable)),
+            ChatBoxValueType.Float => CreateVariable<float>(v.Lookup, displayName, typeof(MissingAwareFloatClipVariable)),
+            _ => CreateVariable<string>(v.Lookup, displayName),
+        };
+        if (r is not null) _variableRefs[v.Lookup] = r;
+    }
+
+    // Remembered GPUs: per-GPU ChatBox variables keyed by a UUID, stored in gpus.json.
+
+    private static string RememberedGpusPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "VRCOSC", "betterhardwarestats", RememberedGpus.FileName);
+
+    internal IReadOnlyList<RememberedGpu> RememberedGpuList => _rememberedGpus.Gpus;
+    internal IReadOnlyDictionary<string, string> RememberedGpuLabels => _gpuLabels;
+    internal IReadOnlyList<PresentGpu> PresentGpuList => _presentGpus;
+    internal event Action? RememberedGpusChanged;
+
+    private RememberedGpuState LoadRememberedGpus()
+    {
+        _rememberedGpusFileBroken = false;
+        try { return File.Exists(RememberedGpusPath) ? RememberedGpus.Parse(File.ReadAllText(RememberedGpusPath)) : RememberedGpuState.Empty; }
+        catch (Exception e)
+        {
+            // Never overwrite a file we could not read: its IDs may be referenced by saved clips.
+            _rememberedGpusFileBroken = true;
+            Log($"Reading {RememberedGpus.FileName} failed, remembered GPUs will not be saved until it is fixed: {e.Message}");
+            return RememberedGpuState.Empty;
+        }
+    }
+
+    private void SaveRememberedGpus()
+    {
+        if (_rememberedGpusFileBroken) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(RememberedGpusPath)!);
+            var temp = RememberedGpusPath + ".tmp";
+            File.WriteAllText(temp, RememberedGpus.Serialize(_rememberedGpus));
+            File.Move(temp, RememberedGpusPath, overwrite: true);
+        }
+        catch (Exception e) { Log($"Saving {RememberedGpus.FileName} failed: {e.Message}"); }
+    }
+
+    private List<PresentGpu> DetectPresentGpus()
+    {
+        if (!GetSettingValue<bool>(Setting.EnableGpu)) return [];
+        try
+        {
+            // Same adapters as the settings list (DetectChoices), so load and refresh agree.
+            var catalog = GpuCatalogBuilder.Build(DxgiEnumerator.Enumerate(), new CatalogOptions(IncludeVirtualAdapters: GetSettingValue<bool>(Setting.IncludeVirtualAdapters)));
+            return SlotAssigner.SortOrder(catalog.Adapters).Select(a => new PresentGpu(a.StableKey, a.Name)).ToList();
+        }
+        catch (Exception e) { Log($"GPU detection for remembered GPUs failed: {e.Message}"); return []; }
+    }
+
+    // Brings the registered variables in line with the list. Runs on the UI thread.
+    private void ApplyRememberedGpus(RememberedGpuState updated, bool force = false)
+    {
+        if (!force && ReferenceEquals(updated, _rememberedGpus)) return;
+        var keep = updated.Gpus.Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
+        var removed = _rememberedGpus.Gpus.Where(g => !keep.Contains(g.Id)).ToList();
+        foreach (var old in removed)
+        {
+            foreach (var m in RememberedGpus.Metrics)
             {
-                ChatBoxValueType.Int => CreateVariable<int>(v.Lookup, v.DisplayName, typeof(MissingAwareIntClipVariable)),
-                ChatBoxValueType.Float => CreateVariable<float>(v.Lookup, v.DisplayName, typeof(MissingAwareFloatClipVariable)),
-                _ => CreateVariable<string>(v.Lookup, v.DisplayName),
-            };
-            if (r is not null) refs[v.Lookup] = r;
+                var lookup = RememberedGpus.Lookup(old.Id, m);
+                _gpuVariableRefs.TryRemove(lookup, out _);
+                DeleteVariable(lookup); // Also removes it from clips, so the ChatBox keeps loading.
+            }
         }
 
-        IEnumerable<VRCOSC.App.ChatBox.Clips.Variables.ClipVariableReference> Refs(ChatBoxVariable[] vars) => vars.Where(refs.ContainsKey).Select(v => refs[v]);
-        CreateState(ChatBoxState.Default, "Default", ChatBoxModel.DefaultStateFormat, Refs(ChatBoxModel.DefaultStateVariables));
-        CreateState(ChatBoxState.Extended, "Extended", ChatBoxModel.ExtendedStateFormat, Refs(ChatBoxModel.ExtendedStateVariables));
-        foreach (var (e, name, format, vars) in ChatBoxModel.Events) CreateEvent(e, name, format, Refs(vars));
+        var labels = RememberedGpus.Labels(updated.Gpus);
+        foreach (var g in updated.Gpus)
+        {
+            foreach (var m in RememberedGpus.Metrics)
+            {
+                var lookup = RememberedGpus.Lookup(g.Id, m);
+                var displayName = RememberedGpus.DisplayName(labels[g.Id], m);
+                if (_gpuVariableRefs.TryGetValue(lookup, out var r)) { r.DisplayName.Value = displayName; continue; }
+                var created = m.Type switch
+                {
+                    ChatBoxValueType.Int => CreateVariable<int>(lookup, displayName, typeof(MissingAwareIntClipVariable)),
+                    ChatBoxValueType.Float => CreateVariable<float>(lookup, displayName, typeof(MissingAwareFloatClipVariable)),
+                    _ => CreateVariable<string>(lookup, displayName),
+                };
+                if (created is not null) _gpuVariableRefs[lookup] = created;
+            }
+        }
+
+        // DeleteVariable only edits clips in memory. Save the ChatBox before gpus.json forgets the IDs,
+        // otherwise a crash leaves clips that reference missing variables and the ChatBox fails to load.
+        if (removed.Count > 0)
+        {
+            // GetInstance is internal to the SDK; VRCOSC still saves on a normal exit if this lookup ever fails.
+            try
+            {
+                var manager = typeof(VRCOSC.App.ChatBox.ChatBoxManager).GetMethod("GetInstance",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.Invoke(null, null);
+                if (manager is VRCOSC.App.ChatBox.ChatBoxManager chatBox) chatBox.Serialise();
+                else Log("Could not save the ChatBox after deleting a GPU; it is saved when VRCOSC closes.");
+            }
+            catch (Exception e) { Log($"Saving the ChatBox after deleting a GPU failed: {e.Message}"); }
+        }
+
+        var changed = !ReferenceEquals(updated, _rememberedGpus);
+        _gpuLabels = labels;
+        _rememberedGpus = updated;
+        if (changed) SaveRememberedGpus();
+        RememberedGpusChanged?.Invoke();
+    }
+
+    internal void AddRememberedGpu(string? stableKey) =>
+        ApplyRememberedGpus(RememberedGpus.Add(_rememberedGpus, stableKey, NameOf(stableKey)));
+
+    internal void RemoveRememberedGpu(string id) => ApplyRememberedGpus(RememberedGpus.Remove(_rememberedGpus, id));
+
+    internal void RemapRememberedGpu(string id, string? stableKey) =>
+        ApplyRememberedGpus(RememberedGpus.Remap(_rememberedGpus, id, stableKey, NameOf(stableKey)));
+
+    internal void RenameRememberedGpu(string id, string? name) => ApplyRememberedGpus(RememberedGpus.Rename(_rememberedGpus, id, name));
+
+    private string? NameOf(string? stableKey) => stableKey is null ? null : _presentGpus.FirstOrDefault(p => p.StableKey == stableKey)?.Name;
+
+    // Called from update threads: queues a UI-thread update when a new GPU appears or a name changes.
+    private void QueueRememberedGpuUpdate(HardwareSnapshot snapshot)
+    {
+        if (!_output.EnableGpu || snapshot.Gpu.Adapters.Count == 0) return;
+        var present = snapshot.Gpu.Adapters.Select(a => new PresentGpu(a.Identity.StableKey, a.Identity.Name)).ToList();
+        if (ReferenceEquals(RememberedGpus.Observe(_rememberedGpus, present, () => ""), _rememberedGpus)) return;
+        if (Interlocked.Exchange(ref _rememberedGpusUpdatePending, 1) == 1) return;
+        System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
+        {
+            try
+            {
+                _presentGpus = present.Concat(_presentGpus.Where(p => present.All(x => x.StableKey != p.StableKey))).ToList();
+                ApplyRememberedGpus(RememberedGpus.Observe(_rememberedGpus, present));
+            }
+            finally { Interlocked.Exchange(ref _rememberedGpusUpdatePending, 0); }
+        });
     }
 
     // Start and stop
@@ -658,8 +815,27 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
 
     private void UpdateChatBoxVariables(HardwareSnapshot snapshot)
     {
+        QueueRememberedGpuUpdate(snapshot);
+        if (_output.EnableGpu)
+        {
+            foreach (var (lookup, value) in RememberedGpus.Build(_rememberedGpus.Gpus, snapshot, _chatBox, _gpuLabels))
+            {
+                if (!_gpuVariableRefs.ContainsKey(lookup)) continue;
+                try
+                {
+                    switch (value)
+                    {
+                        case int i: SetVariableValue(lookup, i); break;
+                        case float f: SetVariableValue(lookup, f); break;
+                        case string s: SetVariableValue(lookup, s); break;
+                    }
+                }
+                catch (InvalidOperationException) { } // Deleted from the settings while this tick ran.
+            }
+        }
         foreach (var (lookup, value) in ChatBoxModel.Build(snapshot, _chatBox, _output))
         {
+            if (!_variableRefs.ContainsKey(lookup)) continue;
             switch (value)
             {
                 case int i: SetVariableValue(lookup, i); break;
@@ -681,6 +857,6 @@ public sealed class BetterHardwareStatsModule : VRCOSC.App.SDK.Modules.Module
         SelectedCPU, CpuSensorMode, MaxCpuTempC, MaxCpuPowerW, MaxCpuClockMhz,
         DiskVolumes, IncludeRemovableDrives, MaxDiskMBps, DiskSlot0, DiskSlot1, DiskSlot2, DiskSlot3,
         NetworkSelectionMode, NetworkName, MaxNetworkMbps, NetworkSelection, Support, HwInfoCpuTemperature, HwInfoCpuPower, EnableIgcl,
-        AnonymousUsageTelemetry,
+        AnonymousUsageTelemetry, RememberedGpus,
     }
 }

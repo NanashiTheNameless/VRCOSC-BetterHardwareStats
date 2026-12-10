@@ -25,7 +25,7 @@ public abstract class HardwareNode : ModuleNode<BetterHardwareStatsModule>, IAct
     protected static float GiB(double? bytes) => (float)(Normalization.GiB(bytes) ?? 0);
 }
 
-[Node("CPU Info Source", "Nanashi's Better Hardware Stats Module")]
+[Node("CPU Info Source", "Nanashi's Hardware Stats")]
 public sealed class CpuInfoSourceNode : HardwareNode
 {
     public ValueOutput<float> Usage = new("Usage");
@@ -42,7 +42,7 @@ public sealed class CpuInfoSourceNode : HardwareNode
     }
 }
 
-[Node("GPU Info Source", "Nanashi's Better Hardware Stats Module")]
+[Node("GPU Info Source", "Nanashi's Hardware Stats")]
 public sealed class GpuInfoSourceNode : HardwareNode
 {
     public ValueOutput<float> Usage = new("Usage");
@@ -59,7 +59,7 @@ public sealed class GpuInfoSourceNode : HardwareNode
     }
 }
 
-[Node("RAM Info Source", "Nanashi's Better Hardware Stats Module")]
+[Node("RAM Info Source", "Nanashi's Hardware Stats")]
 public sealed class RamInfoSourceNode : HardwareNode
 {
     public ValueOutput<float> Usage = new("Usage");
@@ -78,7 +78,7 @@ public sealed class RamInfoSourceNode : HardwareNode
     }
 }
 
-[Node("VRAM Info Source", "Nanashi's Better Hardware Stats Module")]
+[Node("VRAM Info Source", "Nanashi's Hardware Stats")]
 public sealed class VramInfoSourceNode : HardwareNode
 {
     public ValueOutput<float> Usage = new("Usage");
@@ -98,7 +98,7 @@ public sealed class VramInfoSourceNode : HardwareNode
     }
 }
 
-[Node("GPU Slot Info Source", "Nanashi's Better Hardware Stats Module")]
+[Node("GPU Slot Info Source", "Nanashi's Hardware Stats")]
 public sealed class GpuSlotInfoSourceNode : HardwareNode
 {
     public ValueInput<int> Slot = new("Slot");
@@ -122,7 +122,7 @@ public sealed class GpuSlotInfoSourceNode : HardwareNode
     }
 }
 
-[Node("Disk Info Source", "Nanashi's Better Hardware Stats Module")]
+[Node("Disk Info Source", "Nanashi's Hardware Stats")]
 public sealed class DiskInfoSourceNode : HardwareNode
 {
     public ValueInput<int> VolumeSlot = new("Volume Slot", -1);
@@ -146,7 +146,7 @@ public sealed class DiskInfoSourceNode : HardwareNode
     }
 }
 
-[Node("Network Info Source", "Nanashi's Better Hardware Stats Module")]
+[Node("Network Info Source", "Nanashi's Hardware Stats")]
 public sealed class NetworkInfoSourceNode : HardwareNode
 {
     public ValueOutput<float> DownloadMbps = new("Download Mbps");

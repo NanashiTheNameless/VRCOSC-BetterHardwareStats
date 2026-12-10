@@ -11,11 +11,8 @@ public enum ChatBoxVariable
     VRAMUsage, VRAMTotal, VRAMUsed, VRAMFree,
 
     // GPU sensors and slots
+    // Per-GPU variables are registered dynamically, see RememberedGpus.
     GPUKind, GPUCount, GPUClock, GPUFan,
-    GPU0Name, GPU0Usage, GPU0VRAMUsed, GPU0Temp,
-    GPU1Name, GPU1Usage, GPU1VRAMUsed, GPU1Temp,
-    GPU2Name, GPU2Usage, GPU2VRAMUsed, GPU2Temp,
-    GPU3Name, GPU3Usage, GPU3VRAMUsed, GPU3Temp,
 
     // CPU sensors
     CPUFrequency,
@@ -31,7 +28,7 @@ public enum ChatBoxVariable
     NetAdapterName, NetDownload, NetUpload, NetDownloadSessionGB, NetUploadSessionGB,
 }
 
-public enum ChatBoxState { Default, Extended }
+public enum ChatBoxState { Default }
 
 public enum ChatBoxEvent { GPUChanged, GPUOverheat, CPUOverheat }
 
@@ -52,16 +49,6 @@ public static class ChatBoxModel
     public static readonly ChatBoxVariable[] DefaultStateVariables =
         [ChatBoxVariable.CPUUsage, ChatBoxVariable.GPUUsage, ChatBoxVariable.RAMUsed, ChatBoxVariable.RAMTotal];
 
-    public const string ExtendedStateFormat =
-        "CPU: {0}% {1}C | GPU: {2}% {3}C\nRAM: {4}/{5}GB | VRAM: {6}/{7}GB\nDisk: {8}% | Net: {9}/{10} Mbps";
-
-    public static readonly ChatBoxVariable[] ExtendedStateVariables =
-    [
-        ChatBoxVariable.CPUUsage, ChatBoxVariable.CPUTemp, ChatBoxVariable.GPUUsage, ChatBoxVariable.GPUTemp,
-        ChatBoxVariable.RAMUsed, ChatBoxVariable.RAMTotal, ChatBoxVariable.VRAMUsed, ChatBoxVariable.VRAMTotal,
-        ChatBoxVariable.DiskActivity, ChatBoxVariable.NetDownload, ChatBoxVariable.NetUpload,
-    ];
-
     public static (ChatBoxEvent Event, string DisplayName, string Format, ChatBoxVariable[] Variables)[] Events { get; } =
     [
         (ChatBoxEvent.GPUChanged, "GPU Changed", "GPU: {0}", [ChatBoxVariable.GPUName]),
@@ -71,11 +58,11 @@ public static class ChatBoxModel
     public static IReadOnlyList<(ChatBoxVariable Lookup, object Value)> Build(HardwareSnapshot s, ChatBoxSettings cs, OutputSettings o)
     {
         var list = new List<(ChatBoxVariable, object)>(Variables.Count);
-        void Str(ChatBoxVariable v, string? x) => list.Add((v, string.IsNullOrWhiteSpace(x) ? MissingText : x));
-        void Int(ChatBoxVariable v, double? x) => list.Add((v, x is { } d && double.IsFinite(d) ? (int)Math.Round(d, MidpointRounding.ToEven) : MissingInt));
-        void Flt(ChatBoxVariable v, double? x) => list.Add((v, x is { } d && double.IsFinite(d) ? (float)d : MissingFloat));
-        double? Temp(double? c) => cs.TemperatureUnit == TemperatureUnit.Fahrenheit ? Normalization.CelsiusToFahrenheit(c) : c;
-        double? Mem(double? bytes) => cs.MemoryUnit == MemoryUnit.MB ? Normalization.MiB(bytes) : Normalization.GiB(bytes);
+        void Str(ChatBoxVariable v, string? x) => list.Add((v, StrValue(x)));
+        void Int(ChatBoxVariable v, double? x) => list.Add((v, IntValue(x)));
+        void Flt(ChatBoxVariable v, double? x) => list.Add((v, FloatValue(x)));
+        double? Temp(double? c) => Temperature(cs, c);
+        double? Mem(double? bytes) => Memory(cs, bytes);
 
         if (o.EnableCpu)
         {
@@ -103,14 +90,6 @@ public static class ChatBoxModel
             Int(ChatBoxVariable.GPUCount, s.Gpu.Adapters.Count);
             Int(ChatBoxVariable.GPUClock, g?.CoreClockMhz?.Value);
             Int(ChatBoxVariable.GPUFan, g?.FanPercent?.Value);
-            for (var n = 0; n < 4; n++)
-            {
-                var sg = s.Gpu.Slot(n);
-                Str(ChatBoxVariable.GPU0Name + n * 4, sg?.Identity.Name);
-                Int(ChatBoxVariable.GPU0Usage + n * 4, sg?.UtilizationPercent?.Value);
-                Flt(ChatBoxVariable.GPU0VRAMUsed + n * 4, Mem(sg?.VramUsedBytes?.Value));
-                Int(ChatBoxVariable.GPU0Temp + n * 4, Temp(sg?.TemperatureC?.Value));
-            }
         }
 
         if (o.EnableRam)
@@ -150,6 +129,12 @@ public static class ChatBoxModel
 
         return list;
     }
+    public static string StrValue(string? x) => string.IsNullOrWhiteSpace(x) ? MissingText : x;
+    public static int IntValue(double? x) => x is { } d && double.IsFinite(d) ? (int)Math.Round(d, MidpointRounding.ToEven) : MissingInt;
+    public static float FloatValue(double? x) => x is { } d && double.IsFinite(d) ? (float)d : MissingFloat;
+    public static double? Temperature(ChatBoxSettings cs, double? c) => cs.TemperatureUnit == TemperatureUnit.Fahrenheit ? Normalization.CelsiusToFahrenheit(c) : c;
+    public static double? Memory(ChatBoxSettings cs, double? bytes) => cs.MemoryUnit == MemoryUnit.MB ? Normalization.MiB(bytes) : Normalization.GiB(bytes);
+
     public static string Render(object value) => value switch
     {
         int i when i == MissingInt => MissingText,
@@ -187,13 +172,6 @@ public static class ChatBoxModel
         Add(ChatBoxVariable.GPUCount, I, "GPU Count", G);
         Add(ChatBoxVariable.GPUClock, I, "GPU Clock (MHz)", G);
         Add(ChatBoxVariable.GPUFan, I, "GPU Fan (%)", G);
-        for (var n = 0; n < 4; n++)
-        {
-            Add(ChatBoxVariable.GPU0Name + n * 4, S, $"GPU {n} Name", G);
-            Add(ChatBoxVariable.GPU0Usage + n * 4, I, $"GPU {n} Usage (%)", G);
-            Add(ChatBoxVariable.GPU0VRAMUsed + n * 4, F, $"GPU {n} VRAM Used", G);
-            Add(ChatBoxVariable.GPU0Temp + n * 4, I, $"GPU {n} Temp", G);
-        }
         Add(ChatBoxVariable.CPUFrequency, I, "CPU Frequency (MHz)", C);
         Add(ChatBoxVariable.DiskActivity, I, "Disk Activity (%)", D);
         Add(ChatBoxVariable.DiskRead, F, "Disk Read (MB/s)", D);
@@ -260,3 +238,4 @@ public sealed class ChatBoxEventTracker
 
     private static bool Crossed(float? prev, float? now, float threshold) => prev is { } p && now is { } n && p < threshold && n >= threshold;
 }
+

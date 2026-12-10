@@ -25,6 +25,7 @@ For manual installation, close VRCOSC and extract a [release ZIP](https://github
 - Sampling defaults to 500 ms. Enter a number or use the arrows.
 - Enable OSC in VRChat for avatar outputs. Parameter names and types match the official Hardware Stats module.
 - Link the module to a ChatBox clip and use its default state or variables. For Pulse, connect its hardware source nodes to your graph.
+- Per-GPU ChatBox variables (name, usage, temperature, power, VRAM used and total) are created for each GPU under ChatBox GPUs in the module settings. GPUs are added automatically when two or more are present. Detected names are shortened by dropping "NVIDIA", "GeForce", "AMD", "Radeon", "Intel", "(TM)" and "(R)" (for example "RX 7900 XTX"); custom names are used exactly as typed. Each entry has a fixed ID, so clips keep working when you rename it or map it to a different detected GPU. Entries stay until you delete them, which also removes their variables from clips. The list is saved in `%APPDATA%\VRCOSC\betterhardwarestats\gpus.json`.
 
 GPU sensors use installed NVIDIA, AMD or Intel driver APIs, with the bundled LibreHardwareMonitorLib as a fallback. Availability depends on the hardware and drivers.
 
